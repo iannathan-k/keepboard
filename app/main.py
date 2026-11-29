@@ -1320,10 +1320,9 @@ async def get_notes(
 
     def sort_key(note):
         pinned = not bool(note.get("pinned", False) or note.get("is_pinned", False))
-        order = note.get("sort_order", 0)
-        sort_rank = order if order > 0 else 999999999
-        updated = -int(note.get("updated_at", 0))
-        return (pinned, sort_rank, updated)
+        order = int(note.get("sort_order", 0) or 0)
+        created = -int(note.get("created_at", 0) or note.get("updated_at", 0))
+        return (pinned, order, created)
 
     filtered.sort(key=sort_key)
     return filtered

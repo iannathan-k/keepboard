@@ -1191,6 +1191,20 @@ main.sidebar-collapsed {
   border-color: var(--accent) !important;
   box-shadow: 0 0 0 1px var(--accent);
 }
+.card[draggable="true"] {
+  cursor: grab;
+}
+.card[draggable="true"]:active {
+  cursor: grabbing;
+}
+.card.card-dragging {
+  opacity: 0.45;
+  transform: scale(0.98);
+}
+.card.card-drag-over {
+  border-color: var(--accent) !important;
+  box-shadow: 0 0 0 2px rgba(250, 204, 21, 0.35), 0 8px 24px rgba(0, 0, 0, 0.45) !important;
+}
 .card.drop-target,
 .card.drag-over,
 .split-pane.drop-target,

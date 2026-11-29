@@ -167,6 +167,9 @@ export function setupCardDropzone(cardEl, noteIdOrGetter, { onAttachmentsUploade
   });
 
   cardEl.addEventListener("drop", async (e) => {
+    const files = Array.from(e.dataTransfer?.files || []);
+    if (files.length === 0) return;
+
     e.preventDefault();
     e.stopPropagation();
     cardEl.classList.remove("drop-target", "drag-over");
@@ -178,9 +181,6 @@ export function setupCardDropzone(cardEl, noteIdOrGetter, { onAttachmentsUploade
 
     const targetNoteId = getTargetNoteId();
     if (!targetNoteId) return;
-
-    const files = Array.from(e.dataTransfer?.files || []);
-    if (files.length === 0) return;
 
     const fd = new FormData();
     files.forEach((f) => fd.append("files", f));

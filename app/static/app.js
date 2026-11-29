@@ -17,7 +17,7 @@ import {
   renderChecklistEditor,
   convertTextToChecklist,
   convertChecklistToText,
-} from "./editor.js?v=18";
+} from "./editor.js?v=19";
 
 import {
   formatDateTimeStamp,
@@ -26,7 +26,7 @@ import {
   setupCardDropzone,
   createQRCodeSVG,
   initMedia,
-} from "./media.js?v=18";
+} from "./media.js?v=19";
 
 // ── Universal Clipboard Copy Helper with HTTP/Insecure Context Fallback ──────
 export async function copyToClipboard(text) {
@@ -943,6 +943,55 @@ function renderNotesGrid() {
 }
 
 // ── Card Element Builder (Lightweight DOM with Event Delegation) ────────────
+let draggedCardId = null;
+let draggedCardPinned = false;
+
+async function reorderNotesOrder(movedId, targetId, isPinnedSection) {
+  const visible = getFilteredNotes().filter((n) => Boolean(n.is_pinned) === Boolean(isPinnedSection));
+  const ids = visible.map((n) => n.id);
+  const fromIdx = ids.indexOf(movedId);
+  const toIdx = ids.indexOf(targetId);
+  if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return;
+
+  ids.splice(fromIdx, 1);
+  ids.splice(toIdx, 0, movedId);
+
+  // Build full order across pinned + unpinned in current view/workspace
+  const allVisible = getFilteredNotes();
+  const otherIds = allVisible
+    .filter((n) => Boolean(n.is_pinned) !== Boolean(isPinnedSection))
+    .map((n) => n.id);
+  const fullOrder = isPinnedSection ? [...ids, ...otherIds] : [...otherIds, ...ids];
+
+  // Apply optimistically to local allNotes order
+  const orderMap = new Map(fullOrder.map((id, idx) => [id, idx + 1]));
+  allNotes.forEach((n) => {
+    if (orderMap.has(n.id)) {
+      n.sort_order = orderMap.get(n.id);
+    }
+  });
+  allNotes.sort((a, b) => {
+    const pA = a.is_pinned ? 0 : 1;
+    const pB = b.is_pinned ? 0 : 1;
+    if (pA !== pB) return pA - pB;
+    const oA = Number(a.sort_order || 0);
+    const oB = Number(b.sort_order || 0);
+    if (oA !== oB) return oA - oB;
+    return Number(b.created_at || b.updated_at || 0) - Number(a.created_at || a.updated_at || 0);
+  });
+  renderNotesGrid();
+
+  try {
+    await fetch("/api/notes/reorder", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...vaultHeaders() },
+      body: JSON.stringify({ order: fullOrder }),
+    });
+  } catch (err) {
+    showToast("Failed to save card order");
+  }
+}
+
 function createCardElement(note) {
   const card = document.createElement("div");
   const pal = paletteFor(note.color);
@@ -950,6 +999,70 @@ function createCardElement(note) {
   card.dataset.id = note.id;
   card.style.backgroundColor = pal.bg;
   card.style.borderColor = pal.border;
+
+  // Enable manual drag-to-reorder outside Trash view
+  if (currentNavView !== "trash") {
+    card.draggable = true;
+
+    card.addEventListener("dragstart", (e) => {
+      if (e.target.closest("button, input, textarea, [contenteditable='true']")) {
+        e.preventDefault();
+        return;
+      }
+      draggedCardId = note.id;
+      draggedCardPinned = Boolean(note.is_pinned);
+      card.classList.add("card-dragging");
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("application/x-keepboard-card", note.id);
+        e.dataTransfer.setData("text/plain", note.id);
+      }
+    });
+
+    card.addEventListener("dragend", () => {
+      draggedCardId = null;
+      document.querySelectorAll(".card.card-dragging, .card.card-drag-over").forEach((el) => {
+        el.classList.remove("card-dragging", "card-drag-over");
+      });
+    });
+
+    card.addEventListener("dragover", (e) => {
+      if (!draggedCardId || draggedCardId === note.id || draggedCardPinned !== Boolean(note.is_pinned)) {
+        return;
+      }
+      if (e.dataTransfer && e.dataTransfer.types && Array.from(e.dataTransfer.types).includes("Files")) {
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+      card.classList.add("card-drag-over");
+    });
+
+    card.addEventListener("dragleave", (e) => {
+      if (!card.contains(e.relatedTarget)) {
+        card.classList.remove("card-drag-over");
+      }
+    });
+
+    card.addEventListener("drop", async (e) => {
+      if (!draggedCardId || draggedCardId === note.id || draggedCardPinned !== Boolean(note.is_pinned)) {
+        return;
+      }
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      const movedId = draggedCardId;
+      const sectionPinned = draggedCardPinned;
+      draggedCardId = null;
+      document.querySelectorAll(".card.card-dragging, .card.card-drag-over").forEach((el) => {
+        el.classList.remove("card-dragging", "card-drag-over");
+      });
+      await reorderNotesOrder(movedId, note.id, sectionPinned);
+    });
+  }
 
   // Wire per-card dropzone
   setupCardDropzone(card, note.id, {
@@ -1745,6 +1858,8 @@ async function saveComposerNote() {
 }
 
 // ── Edit Modal Logic ───────────────────────────────────────────────────────
+let initialModalSnapshot = null;
+
 async function openEditModal(noteId) {
   const note = allNotes.find((n) => n.id === noteId);
   if (!note) return;
@@ -1767,6 +1882,16 @@ async function openEditModal(noteId) {
   modalTags = new Set(note.tags || []);
   modalChecklistItems = note.checklist ? JSON.parse(JSON.stringify(note.checklist)) : [];
   modalPendingFiles = [];
+
+  initialModalSnapshot = JSON.stringify({
+    title: (note.title || "").trim(),
+    content: (note.content || "").trim(),
+    color: modalColor,
+    pinned: modalIsPinned,
+    tags: Array.from(modalTags),
+    isChecklist: Boolean(note.is_checklist && modalChecklistItems.length > 0),
+    checklist: modalChecklistItems,
+  });
 
   const mPal = paletteFor(modalColor);
   editModalCard.style.backgroundColor = mPal.bg;
@@ -2049,6 +2174,24 @@ async function closeEditModal() {
     payload.is_checklist = false;
   }
 
+  const currentSnapshot = JSON.stringify({
+    title,
+    content,
+    color: modalColor,
+    pinned: modalIsPinned,
+    tags: Array.from(modalTags),
+    isChecklist: Boolean(isChecklist && modalChecklistItems.length > 0),
+    checklist: isChecklist ? modalChecklistItems : [],
+  });
+
+  if (initialModalSnapshot && currentSnapshot === initialModalSnapshot) {
+    editModalBackdrop.style.display = "none";
+    currentEditingNoteId = null;
+    initialModalSnapshot = null;
+    closeSideBySideMode();
+    return;
+  }
+
   try {
     const res = await fetch(`/api/notes/${currentEditingNoteId}`, {
       method: "PUT",
@@ -2059,6 +2202,7 @@ async function closeEditModal() {
     if (res.ok) {
       editModalBackdrop.style.display = "none";
       currentEditingNoteId = null;
+      initialModalSnapshot = null;
       closeSideBySideMode();
       await loadNotes();
     }
