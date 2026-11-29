@@ -17,7 +17,7 @@ import {
   renderChecklistEditor,
   convertTextToChecklist,
   convertChecklistToText,
-} from "./editor.js?v=19";
+} from "./editor.js?v=20";
 
 import {
   formatDateTimeStamp,
@@ -26,7 +26,7 @@ import {
   setupCardDropzone,
   createQRCodeSVG,
   initMedia,
-} from "./media.js?v=19";
+} from "./media.js?v=20";
 
 // ── Universal Clipboard Copy Helper with HTTP/Insecure Context Fallback ──────
 export async function copyToClipboard(text) {
@@ -836,62 +836,95 @@ function getFilteredNotes() {
   });
 }
 
-// ── Masonry Layout Engine ──────────────────────────────────────────────────
-function computeColumnCount(gridEl, count = 1) {
-  if (gridDensity === "list") return 1;
-  const containerWidth = gridEl.getBoundingClientRect().width || gridEl.parentElement?.clientWidth || 1000;
-  const colWidth = gridDensity === "compact" ? 212 : 252;
+// ── True Measured Masonry Layout Engine ────────────────────────────────────
+function positionMasonry(gridEl) {
+  if (!gridEl) return;
+  const cards = Array.from(gridEl.children).filter((el) => el.classList.contains("card"));
+  if (cards.length === 0) {
+    gridEl.style.height = "0px";
+    return;
+  }
+
+  if (gridDensity === "list") {
+    gridEl.style.height = "auto";
+    cards.forEach((c) => {
+      c.style.position = "";
+      c.style.left = "";
+      c.style.top = "";
+      c.style.width = "";
+      c._masonryRect = null;
+    });
+    return;
+  }
+
+  const containerWidth = gridEl.clientWidth || gridEl.parentElement?.clientWidth || 1000;
+  const colWidth = gridDensity === "compact" ? 216 : 252;
   const gap = gridDensity === "compact" ? 12 : 16;
-  const maxCols = Math.max(1, Math.floor((containerWidth + gap) / (colWidth + gap)));
-  return Math.min(Math.max(1, count), maxCols);
+  const colCount = Math.max(1, Math.floor((containerWidth + gap) / (colWidth + gap)));
+  const colHeights = new Array(colCount).fill(0);
+
+  cards.forEach((card) => {
+    card.style.position = "absolute";
+    card.style.width = `${colWidth}px`;
+
+    // Find actual shortest column based on real measured heights
+    let shortestIdx = 0;
+    for (let i = 1; i < colCount; i++) {
+      if (colHeights[i] < colHeights[shortestIdx]) {
+        shortestIdx = i;
+      }
+    }
+
+    const x = shortestIdx * (colWidth + gap);
+    const y = colHeights[shortestIdx];
+    card.style.left = `${x}px`;
+    card.style.top = `${y}px`;
+
+    const h = card.offsetHeight || 120;
+    card._masonryRect = { x, y, w: colWidth, h };
+    colHeights[shortestIdx] = y + h + gap;
+  });
+
+  gridEl.style.height = `${Math.max(0, Math.max(...colHeights) - gap)}px`;
 }
 
 function layoutMasonry(gridEl, notesList) {
   gridEl.innerHTML = "";
-  if (notesList.length === 0) return;
-
-  const colCount = computeColumnCount(gridEl, notesList.length);
-  const cols = [];
-  for (let i = 0; i < colCount; i++) {
-    const colDiv = document.createElement("div");
-    colDiv.className = "masonry-column";
-    gridEl.appendChild(colDiv);
-    cols.push({ el: colDiv, height: 0 });
+  if (notesList.length === 0) {
+    gridEl.style.height = "0px";
+    return;
   }
 
   notesList.forEach((note) => {
     const card = createCardElement(note);
-    if (colCount === 1) {
-      cols[0].el.appendChild(card);
-    } else {
-      // Find shortest column
-      let shortest = cols[0];
-      for (let i = 1; i < cols.length; i++) {
-        if (cols[i].height < shortest.height) {
-          shortest = cols[i];
-        }
+    gridEl.appendChild(card);
+    // Re-tile cleanly once card images finish loading
+    card.querySelectorAll("img").forEach((img) => {
+      if (!img.complete) {
+        img.addEventListener("load", () => positionMasonry(gridEl), { once: true });
+        img.addEventListener("error", () => positionMasonry(gridEl), { once: true });
       }
-      shortest.el.appendChild(card);
-      // Rough heuristic height calculation for balancing
-      const estHeight =
-        60 +
-        (note.content ? Math.min(240, note.content.length * 0.4) : 0) +
-        (note.attachments ? note.attachments.length * 30 : 0) +
-        (note.checklist ? note.checklist.length * 24 : 0);
-      shortest.height += estHeight;
-    }
+    });
   });
 
-  // Clamp height & check overflow after elements are in DOM
+  // Measure real DOM heights and pack into shortest columns
+  positionMasonry(gridEl);
+
+  // Clamp height & check overflow after elements are in DOM, then re-measure
   requestAnimationFrame(() => {
+    let needsReposition = false;
     gridEl.querySelectorAll(".card-content-clamped").forEach((wrapper) => {
       const contentEl = wrapper.querySelector(".card-content");
       if (contentEl && contentEl.scrollHeight > 240) {
         wrapper.classList.add("is-overflowing");
         const expandBtn = wrapper.parentElement.querySelector(".card-expand-btn");
         if (expandBtn) expandBtn.style.display = "inline-block";
+        needsReposition = true;
       }
     });
+    if (needsReposition || gridDensity !== "list") {
+      positionMasonry(gridEl);
+    }
   });
 }
 
@@ -942,28 +975,18 @@ function renderNotesGrid() {
   }
 }
 
-// ── Card Element Builder (Lightweight DOM with Event Delegation) ────────────
+// ── Card Element Builder & Dynamic Space-Aware Drag Reorder ──────────────────
 let draggedCardId = null;
 let draggedCardPinned = false;
+let draggedGridEl = null;
+let lastDragMoveAt = 0;
 
-async function reorderNotesOrder(movedId, targetId, isPinnedSection) {
-  const visible = getFilteredNotes().filter((n) => Boolean(n.is_pinned) === Boolean(isPinnedSection));
-  const ids = visible.map((n) => n.id);
-  const fromIdx = ids.indexOf(movedId);
-  const toIdx = ids.indexOf(targetId);
-  if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return;
+async function persistGridCardOrder() {
+  const pinnedIds = Array.from(pinnedGrid.querySelectorAll(".card")).map((c) => c.dataset.id).filter(Boolean);
+  const otherIds = Array.from(othersGrid.querySelectorAll(".card")).map((c) => c.dataset.id).filter(Boolean);
+  const fullOrder = [...pinnedIds, ...otherIds];
+  if (fullOrder.length === 0) return;
 
-  ids.splice(fromIdx, 1);
-  ids.splice(toIdx, 0, movedId);
-
-  // Build full order across pinned + unpinned in current view/workspace
-  const allVisible = getFilteredNotes();
-  const otherIds = allVisible
-    .filter((n) => Boolean(n.is_pinned) !== Boolean(isPinnedSection))
-    .map((n) => n.id);
-  const fullOrder = isPinnedSection ? [...ids, ...otherIds] : [...otherIds, ...ids];
-
-  // Apply optimistically to local allNotes order
   const orderMap = new Map(fullOrder.map((id, idx) => [id, idx + 1]));
   allNotes.forEach((n) => {
     if (orderMap.has(n.id)) {
@@ -979,7 +1002,6 @@ async function reorderNotesOrder(movedId, targetId, isPinnedSection) {
     if (oA !== oB) return oA - oB;
     return Number(b.created_at || b.updated_at || 0) - Number(a.created_at || a.updated_at || 0);
   });
-  renderNotesGrid();
 
   try {
     await fetch("/api/notes/reorder", {
@@ -990,6 +1012,88 @@ async function reorderNotesOrder(movedId, targetId, isPinnedSection) {
   } catch (err) {
     showToast("Failed to save card order");
   }
+}
+
+function wireDynamicGridDrag(gridEl, isPinnedSection) {
+  if (!gridEl || gridEl._dynamicDragWired) return;
+  gridEl._dynamicDragWired = true;
+
+  gridEl.addEventListener("dragover", (e) => {
+    if (!draggedCardId || draggedCardPinned !== Boolean(isPinnedSection) || draggedGridEl !== gridEl) {
+      return;
+    }
+    if (e.dataTransfer && e.dataTransfer.types && Array.from(e.dataTransfer.types).includes("Files")) {
+      return;
+    }
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+
+    const now = performance.now();
+    if (now - lastDragMoveAt < 35) return;
+    lastDragMoveAt = now;
+
+    const draggedCard = gridEl.querySelector(`.card[data-id="${draggedCardId}"]`);
+    if (!draggedCard) return;
+
+    const cards = Array.from(gridEl.children).filter((el) => el.classList.contains("card"));
+    if (cards.length < 2) return;
+
+    const gridRect = gridEl.getBoundingClientRect();
+    const relX = e.clientX - gridRect.left;
+    const relY = e.clientY - gridRect.top;
+
+    // Pick card whose bounding box contains pointer, or closest card center in 2D space
+    let targetCard = null;
+    let bestDist = Infinity;
+
+    for (const c of cards) {
+      const r = c._masonryRect || {
+        x: c.offsetLeft,
+        y: c.offsetTop,
+        w: c.offsetWidth,
+        h: c.offsetHeight,
+      };
+      if (relX >= r.x && relX <= r.x + r.w && relY >= r.y && relY <= r.y + r.h) {
+        targetCard = c;
+        break;
+      }
+      const cx = r.x + r.w / 2;
+      const cy = r.y + r.h / 2;
+      const dist = Math.hypot(relX - cx, relY - cy);
+      if (dist < bestDist) {
+        bestDist = dist;
+        targetCard = c;
+      }
+    }
+
+    if (targetCard && targetCard !== draggedCard) {
+      const curIdx = cards.indexOf(draggedCard);
+      const targetIdx = cards.indexOf(targetCard);
+      if (curIdx < targetIdx) {
+        gridEl.insertBefore(draggedCard, targetCard.nextSibling);
+      } else {
+        gridEl.insertBefore(draggedCard, targetCard);
+      }
+      positionMasonry(gridEl);
+    }
+  });
+
+  gridEl.addEventListener("drop", async (e) => {
+    if (!draggedCardId || draggedCardPinned !== Boolean(isPinnedSection) || draggedGridEl !== gridEl) {
+      return;
+    }
+    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    const droppedCard = gridEl.querySelector(`.card[data-id="${draggedCardId}"]`);
+    if (droppedCard) droppedCard.classList.remove("card-dragging");
+    draggedCardId = null;
+    draggedGridEl = null;
+    positionMasonry(gridEl);
+    await persistGridCardOrder();
+  });
 }
 
 function createCardElement(note) {
@@ -1011,7 +1115,10 @@ function createCardElement(note) {
       }
       draggedCardId = note.id;
       draggedCardPinned = Boolean(note.is_pinned);
-      card.classList.add("card-dragging");
+      draggedGridEl = card.parentElement;
+      wireDynamicGridDrag(draggedGridEl, draggedCardPinned);
+      // Delay adding dragging opacity slightly so browser captures crisp drag ghost
+      requestAnimationFrame(() => card.classList.add("card-dragging"));
       if (e.dataTransfer) {
         e.dataTransfer.effectAllowed = "move";
         e.dataTransfer.setData("application/x-keepboard-card", note.id);
@@ -1020,47 +1127,15 @@ function createCardElement(note) {
     });
 
     card.addEventListener("dragend", () => {
+      const wasDragging = Boolean(draggedCardId);
+      const grid = draggedGridEl;
       draggedCardId = null;
-      document.querySelectorAll(".card.card-dragging, .card.card-drag-over").forEach((el) => {
-        el.classList.remove("card-dragging", "card-drag-over");
-      });
-    });
-
-    card.addEventListener("dragover", (e) => {
-      if (!draggedCardId || draggedCardId === note.id || draggedCardPinned !== Boolean(note.is_pinned)) {
-        return;
+      draggedGridEl = null;
+      card.classList.remove("card-dragging");
+      if (wasDragging && grid) {
+        positionMasonry(grid);
+        persistGridCardOrder();
       }
-      if (e.dataTransfer && e.dataTransfer.types && Array.from(e.dataTransfer.types).includes("Files")) {
-        return;
-      }
-      e.preventDefault();
-      e.stopPropagation();
-      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-      card.classList.add("card-drag-over");
-    });
-
-    card.addEventListener("dragleave", (e) => {
-      if (!card.contains(e.relatedTarget)) {
-        card.classList.remove("card-drag-over");
-      }
-    });
-
-    card.addEventListener("drop", async (e) => {
-      if (!draggedCardId || draggedCardId === note.id || draggedCardPinned !== Boolean(note.is_pinned)) {
-        return;
-      }
-      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-        return;
-      }
-      e.preventDefault();
-      e.stopPropagation();
-      const movedId = draggedCardId;
-      const sectionPinned = draggedCardPinned;
-      draggedCardId = null;
-      document.querySelectorAll(".card.card-dragging, .card.card-drag-over").forEach((el) => {
-        el.classList.remove("card-dragging", "card-drag-over");
-      });
-      await reorderNotesOrder(movedId, note.id, sectionPinned);
     });
   }
 
@@ -3676,6 +3751,7 @@ function setupEventListeners() {
           if (clampedWrapper) {
             const isExp = clampedWrapper.classList.toggle("expanded");
             actionEl.textContent = isExp ? "Show less" : "Show more";
+            positionMasonry(card.parentElement);
           }
           return;
         }
@@ -4740,7 +4816,10 @@ function setupEventListeners() {
   let resizeTimer = null;
   window.addEventListener("resize", () => {
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => renderNotesGrid(), 150);
+    resizeTimer = setTimeout(() => {
+      positionMasonry(pinnedGrid);
+      positionMasonry(othersGrid);
+    }, 120);
   }, { passive: true });
 }
 

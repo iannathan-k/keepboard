@@ -1102,16 +1102,11 @@ main.sidebar-collapsed {
 }
 
 .masonry-container {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 260px));
-  justify-content: start;
-  justify-items: start;
-  gap: 16px;
-  align-items: flex-start;
+  position: relative;
+  display: block;
   margin: 0 0 24px 0;
   max-width: 100%;
   width: 100%;
-  transition: all 0.2s var(--ease);
 }
 .masonry-column {
   flex: 1;
@@ -1123,28 +1118,16 @@ main.sidebar-collapsed {
   width: 100%;
 }
 
-/* Grid Density: Standard Mode (240px-260px) */
+/* Grid Density: Standard Mode (252px) */
 .density-standard .masonry-container {
-  grid-template-columns: repeat(auto-fill, minmax(240px, 260px));
-  justify-content: start;
-  justify-items: start;
-  gap: 16px;
-}
-.density-standard .masonry-column {
-  gap: 16px;
-  max-width: 260px;
+  position: relative;
+  display: block;
 }
 
-/* Grid Density: Compact Mode (200px-220px) */
+/* Grid Density: Compact Mode (216px) */
 .density-compact .masonry-container {
-  grid-template-columns: repeat(auto-fill, minmax(200px, 220px));
-  justify-content: start;
-  justify-items: start;
-  gap: 12px;
-}
-.density-compact .masonry-column {
-  gap: 12px;
-  max-width: 220px;
+  position: relative;
+  display: block;
 }
 .density-compact .card {
   padding: 12px 12px 10px 12px;
@@ -1157,15 +1140,14 @@ main.sidebar-collapsed {
   flex-direction: column;
   align-items: center;
   gap: 14px;
-}
-.density-list .masonry-column {
-  width: 100%;
-  max-width: 640px;
-  gap: 14px;
+  height: auto !important;
 }
 .density-list .card {
+  position: relative !important;
+  left: auto !important;
+  top: auto !important;
   max-width: 640px;
-  width: 100%;
+  width: 100% !important;
 }
 
 /* ── Note Cards ──────────────────────────────────────────────────────────── */
@@ -1176,11 +1158,15 @@ main.sidebar-collapsed {
   padding: 15px 16px 12px 16px;
   position: relative;
   cursor: pointer;
-  transition: transform 150ms ease, box-shadow 150ms ease, border-color 150ms ease;
+  transition: left 0.2s cubic-bezier(0.2, 0, 0, 1), top 0.2s cubic-bezier(0.2, 0, 0, 1), transform 150ms ease, box-shadow 150ms ease, border-color 150ms ease, opacity 150ms ease;
   display: flex;
   flex-direction: column;
   gap: 8px;
   user-select: text;
+}
+.card img,
+.card a {
+  -webkit-user-drag: none;
 }
 .card:hover {
   transform: translateY(-2px);
