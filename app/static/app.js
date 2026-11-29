@@ -17,7 +17,7 @@ import {
   renderChecklistEditor,
   convertTextToChecklist,
   convertChecklistToText,
-} from "./editor.js?v=17";
+} from "./editor.js?v=18";
 
 import {
   formatDateTimeStamp,
@@ -26,7 +26,7 @@ import {
   setupCardDropzone,
   createQRCodeSVG,
   initMedia,
-} from "./media.js?v=17";
+} from "./media.js?v=18";
 
 // ── Universal Clipboard Copy Helper with HTTP/Insecure Context Fallback ──────
 export async function copyToClipboard(text) {
@@ -1262,13 +1262,32 @@ function createCardElement(note) {
     metaRow.appendChild(ttlBadge);
   }
 
-  // Trash Purge Badge
-  if (note.is_trash && note.trashed_at) {
-    const trashBadge = document.createElement("span");
-    trashBadge.className = "card-trash-badge";
-    const daysLeft = Math.max(0, 7 - Math.floor((Date.now() / 1000 - note.trashed_at) / 86400));
-    trashBadge.textContent = `🗑 Purges in ${daysLeft}d`;
-    metaRow.appendChild(trashBadge);
+  // Trash Purge Countdown Badge (7-day auto-erase)
+  if (note.is_trash) {
+    const rawDeleted = note.deleted_at || note.trashed_at || note.updated_at;
+    if (rawDeleted) {
+      const deletedMs = rawDeleted < 1e12 ? rawDeleted * 1000 : rawDeleted;
+      const purgeAtMs = deletedMs + 7 * 24 * 60 * 60 * 1000;
+      const remainingMs = Math.max(0, purgeAtMs - Date.now());
+      const totalMins = Math.floor(remainingMs / 60000);
+      const days = Math.floor(totalMins / 1440);
+      const hours = Math.floor((totalMins % 1440) / 60);
+      const mins = totalMins % 60;
+
+      const trashBadge = document.createElement("span");
+      trashBadge.className = "card-trash-badge";
+      trashBadge.title = `Permanently erased on ${new Date(purgeAtMs).toLocaleString()}`;
+      if (remainingMs <= 0) {
+        trashBadge.textContent = "🗑 Erasing soon";
+      } else if (days >= 1) {
+        trashBadge.textContent = `🗑 Erases in ${days}d ${hours}h`;
+      } else if (hours >= 1) {
+        trashBadge.textContent = `🗑 Erases in ${hours}h ${mins}m`;
+      } else {
+        trashBadge.textContent = `🗑 Erases in ${Math.max(1, mins)}m`;
+      }
+      metaRow.appendChild(trashBadge);
+    }
   }
 
   // Tags Pills
@@ -2697,6 +2716,10 @@ function normalizeNote(n) {
   n.is_archived = n.archived;
   n.trashed = Boolean(n.trashed ?? n.is_trash);
   n.is_trash = n.trashed;
+  if (n.deleted_at || n.trashed_at) {
+    const rawDel = n.deleted_at || n.trashed_at;
+    n.deleted_at = rawDel < 1e12 ? rawDel * 1000 : rawDel;
+  }
   n.is_checklist = Boolean(n.is_checklist || (n.checklist && n.checklist.length > 0));
   return n;
 }
